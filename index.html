@@ -1831,7 +1831,8 @@ window.LUPOSTERSND={pad:0.1,loop:{humA:19.431844,humB:22.624469,buzz:7.213031},d
 			}
 		};
 	}
-	let bufs = null, asked = false;
+	let bufs = null, asked = false, wakeTried = false;
+	const inputs = ['keydown', 'pointerdown', 'pointerup'];
 	function rig() { try { return LU.sound && LU.sound.rig(); } catch (e) { return null; } }
 	function drop() { if (!snd) return; try { const r = rig(); snd.stop(r.ac.currentTime); } catch (e) { } snd = null; }
 
@@ -1856,10 +1857,18 @@ window.LUPOSTERSND={pad:0.1,loop:{humA:19.431844,humB:22.624469,buzz:7.213031},d
 	}
 	function fit() { const { w, h } = LU.frame; cv.width = w; cv.height = h; }
 	function go(ev) {
-		if (going) return; if (ev && ev.type == 'keydown' && /^(Control|Alt|Shift|Meta|AltGraph|CapsLock|NumLock|ScrollLock|OS|Fn|Dead|Process)$/.test(ev.key)) return;
+		if (going || ev.repeat || ev.isPrimary === false) return;
+		if (ev.type == 'pointerdown' && (ev.pointerType != 'mouse' || ev.button != 0)) return;
+		if (ev.type == 'pointerup' && ev.pointerType == 'mouse') return;
+		if (ev && ev.type == 'keydown' && /^(Control|Alt|Shift|Meta|AltGraph|CapsLock|NumLock|ScrollLock|OS|Fn|Dead|Process)$/.test(ev.key)) return;
 		if (ev) { ev.preventDefault(); ev.stopImmediatePropagation(); }
+		const r = rig();
+		if (r && r.ac.state != 'running' && !wakeTried) {
+			wakeTried = true;
+			r.ac.resume().catch(() => {});
+			return;
+		}
 		const now = performance.now(); outFrom = still() || !t0 ? 1 : level(Math.max(0, now - t0) / 1000); going = now; drop();
-		try { if (window.LU && LU.sound) LU.sound.start(); } catch (e) { } // 첫 입력으로 소리를 켠다
 		root.classList.add('off');
 		setTimeout(() => { // 같은 입력의 뒷부분(keyup·click)이 언어 화면 버튼을 누르지 않게 잠깐 막는다
 			const eat = e => { e.stopImmediatePropagation(); e.preventDefault(); };
@@ -1870,20 +1879,20 @@ window.LUPOSTERSND={pad:0.1,loop:{humA:19.431844,humB:22.624469,buzz:7.213031},d
 	}
 	function close() {
 		if (raf) cancelAnimationFrame(raf); raf = 0; drop();
-		if (inFn) { document.removeEventListener('keydown', inFn, true); document.removeEventListener('pointerdown', inFn, true); } inFn = null;
+		if (inFn) inputs.forEach(n => document.removeEventListener(n, inFn, true)); inFn = null;
 		if (visFn) document.removeEventListener('visibilitychange', visFn); visFn = null;
 		if (resizeFn) removeEventListener('resize', resizeFn); resizeFn = null; if (root) root.remove(); root = null; document.body.classList.remove('poster-on');
 	}
 	Macro.add('poster', { handler() {
-		close(); going = 0; held = null; t0 = 0;
+		close(); going = 0; wakeTried = false; held = null; t0 = 0;
 		root = document.createElement('div'); root.id = 'poster'; document.body.classList.add('poster-on'); cv = document.createElement('canvas'); root.appendChild(cv); document.body.appendChild(root);
 		g = cv.getContext('2d'); fit(); resizeFn = fit; addEventListener('resize', resizeFn);
-		try { if (LU.sound) LU.sound.start(); } catch (e) { } // 자동재생 시도. 막히면 소리 없이 있다가 첫 입력에서 켠다
+		try { if (LU.sound) { LU.sound.start(); LU.sound.preloadStatic(); } } catch (e) { } // 자동재생 시도. 막히면 소리 없이 있다가 첫 입력에서 켠다
 		const mine = root; img = {};
 		Promise.all(Object.keys(LUPOSTERIMG).map(k => { const im = img[k] = new Image(); im.src = LUPOSTERIMG[k]; return im.decode(); }))
 			.then(() => { if (root !== mine) return; t0 = performance.now(); raf = requestAnimationFrame(frame); });
 		visFn = () => { if (document.hidden && snd) { const r = rig(); snd.set(0, r.ac.currentTime, false); } }; document.addEventListener('visibilitychange', visFn);
-		inFn = go; document.addEventListener('keydown', inFn, true); document.addEventListener('pointerdown', inFn, true);
+		inFn = go; inputs.forEach(n => document.addEventListener(n, inFn, true));
 	} });
 	$(document).on(':passagestart', ev => { if (ev.passage.title == '시작' && root) { let n = 0; const wait = () => { if (document.getElementById('lang') || ++n > 90) close(); else requestAnimationFrame(wait); }; wait(); } /* 언어 화면이 붙은 뒤에 포스터를 걷어 3D가 비치지 않게 */ else if (ev.passage.title != '포스터') close(); else { const b = document.getElementById('lubat'); if (b) b.hidden = true; } });
 	LU.poster = { base, level, loud, synth, load, metals, MIX, hold(t) { held = t; }, get sounding() { return !!snd; } }; // 화면·소리 시험용
@@ -4262,7 +4271,15 @@ LU.world = (function () {
     start(r.ac, t); step(0);
     return true;
   }
+  let stopApproach;
+  function approach() {
+    if (!S) return;
+    stopApproach?.();
+    stopApproach = LU.sound.recordedStatic(.29, .88, { highpass: 1000 });
+  }
   function end() {
+    stopApproach?.();
+    stopApproach = null;
     stop();
     var t = trim; trim = null;
     if (t) setTimeout(function () { try { t.disconnect(); } catch (e) {} }, 100);
@@ -4283,7 +4300,7 @@ LU.world = (function () {
   }
   WAKE.forEach(function (n) { window.addEventListener(n, wake, true); });
 
-  window.LU.introSound = { begin: begin, step: step, press: press, end: end, active: function () { return !!S; }, info: info, _trim: function (v) { if (trim) trim.gain.value = v; TRIM = v; } };
+  window.LU.introSound = { begin: begin, step: step, approach: approach, press: press, end: end, active: function () { return !!S; }, info: info, _trim: function (v) { if (trim) trim.gain.value = v; TRIM = v; } };
 })();
 /* twine-user-script #16: "3-sound.js" */
 /* 소리는 전부 코드로 만든 임시 소리다. */
@@ -4296,6 +4313,53 @@ LU.sound = (function () {
 	}
 	/* 공통 장소: 깊고 빈 지하 승강장. 합성한 짧고 어두운 콘크리트 울림 하나를 모든 소리가 나눠 쓴다 */
 	let wet;
+	let buzzRecording;
+	function preloadStatic() {
+		if (buzzRecording || !ac || typeof LUPOSTERSND == 'undefined') return;
+		buzzRecording = ac.decodeAudioData(Uint8Array.from(atob(LUPOSTERSND.data.buzz), c => c.charCodeAt(0)).buffer)
+			.catch(e => { console.warn('지지직 녹음을 풀지 못했습니다', e); });
+	}
+	function recordedStatic(duration, volume, { shape = 'sparse', output = out, highpass = 0 } = {}) {
+		if (!ac || ac.state != 'running') return;
+		preloadStatic();
+		const at = ac.currentTime, bus = ac.createGain();
+		if (highpass) {
+			const filter = ac.createBiquadFilter();
+			filter.type = 'highpass';
+			filter.frequency.value = highpass;
+			bus.connect(filter).connect(output);
+		} else bus.connect(output);
+		let cancelled = false;
+		buzzRecording?.then(buffer => {
+			if (!buffer || cancelled || ac.currentTime > at + duration) return;
+			const start = ac.currentTime;
+			for (let elapsed = 0; elapsed <= duration - .020;) {
+				const length = Math.min(rnd(highpass && elapsed == 0 ? .040 : .020, .070), duration - elapsed);
+				const rate = rnd(.85, 1.15), when = start + elapsed;
+				const progress = elapsed / duration;
+				const emphasis = shape == 'rise' ? .15 + .85 * progress ** 1.3 : shape == 'fall' ? 1 - .85 * progress : 1;
+				const strength = volume * emphasis * (elapsed == 0 ? 1 : rnd(shape == 'sparse' ? .35 : .65, 1));
+				const source = ac.createBufferSource(), gain = ac.createGain(), fade = .003;
+				source.buffer = buffer;
+				source.playbackRate.value = rate;
+				gain.gain.setValueAtTime(0, when);
+				gain.gain.linearRampToValueAtTime(strength, when + fade);
+				gain.gain.setValueAtTime(strength, when + length - fade);
+				gain.gain.linearRampToValueAtTime(0, when + length);
+				source.connect(gain).connect(bus);
+				source.onended = () => { source.disconnect(); gain.disconnect(); };
+				const offset = LUPOSTERSND.pad + Math.random() * (LUPOSTERSND.loop.buzz - length * rate);
+				source.start(when, offset, length * rate);
+				if (shape == 'single') break;
+				elapsed += length + rnd(.014, highpass ? .065 : .083);
+			}
+		});
+		return () => {
+			cancelled = true;
+			bus.gain.setTargetAtTime(0, ac.currentTime, .001);
+		};
+	}
+
 	function room() {
 		if (wet) return wet;
 		const n = Math.floor(ac.sampleRate * 1.7), b = ac.createBuffer(2, n, ac.sampleRate);
@@ -4359,22 +4423,16 @@ LU.sound = (function () {
 		thrill() { for (let i = 0; i < 9; i++) { const t = Math.max(0, i * .55 + rnd(-.02, .02)); buzz(rnd(125, 135), 66, t, .3, .25, 300, 20, .2); hiss(700, t + .1, .2, .12, 'bandpass', 4); } [262, 330, 294, 247].forEach((f, i) => { const t = .4 + i * 1.1; buzz(f, f * .88, t, 1, .075, 700, 11, 0, 'triangle', .05); buzz(f * 1.034, f * .9, t + .08, .9, .05, 600, 8, 0, 'triangle', .05); }); },
 		scrape() { [0, .5, .8, 1.3].forEach((t, i) => { hiss(rnd(900, 1300), t, .4, .12, 'bandpass', 8, .1, 420); buzz(rnd(58, 70), 48, t, .4, .06, 260, 18, .1, 'sawtooth', .1); if (i) thud(t + .3, 70, .2, .22); }); },
 		crash() { thud(0, 58, .9, .6); hiss(900, 0, .7, .7, 'lowpass', 1, .004, 150); clank(.02, 170, .35, .5); [.18, .3, .42, .55, .7].forEach(t => hiss(rnd(1400, 1900), t, .09, .22, 'bandpass', 5, .003)); },
-		zap() { for (let i = 0; i < 16; i++) { const t = i * .2 + Math.random() * .1; hiss(rnd(600, 900), t, .12, .45, 'bandpass', 2.5, .02, 280); buzz(rnd(95, 110), 55, t, .1, .25, 350, 0); if (Math.random() < .5) hiss(1800, t + .1, .03, .15, 'bandpass', 2, .002); } }
+		zap() { for (let i = 0; i < 16; i++) { const t = i * .2 + Math.random() * .1; hiss(rnd(600, 900), t, .12, .45, 'bandpass', 2.5, .02, 280); buzz(rnd(95, 110), 55, t, .1, .25, 350, 0); if (Math.random() < .5) hiss(1800, t + .1, .03, .15, 'bandpass', 2, .002); } },
+		tear() { recordedStatic(1, .9, { shape: 'rise' }); },
+		nip() { recordedStatic(.17, .37); },
+		snap() { recordedStatic(.07, .85, { shape: 'single' }); },
+		tune() { recordedStatic(1.05, .65, { shape: 'fall' }); },
+		blip() { recordedStatic(.35, .43, { shape: 'fall' }); },
+		camFlicker() { recordedStatic(.38, .42, { shape: 'fall' }); }
 	};
-	/* 로봇 눈의 연결(9-opening.js 의 화면 전환과 시각이 같다): 지지직(찢김) → 찌지직(끊김) → 삐융·지지직(신호를 잡음). nip·blip 은 게임 중의 짧은 판 */
-	function crackle(at, len, a, b) { for (let t = 0; t < len; t += rnd(.03, .075)) { const v = a + (b - a) * t / len, d = rnd(.025, .05); hiss(rnd(1500, 2700), at + t, d, v, 'bandpass', 1.5, .002); if (Math.random() < .55) buzz(rnd(92, 122), 66, at + t, d + .03, v * .7, 1700, 90, 0, 'square', .003); } }
-	function lock(len) {
-		const k = Math.min(1, len / .8), o = tone(1150, 0, .3 * k + .06, .2, 'triangle', null, .006), t = ac.currentTime; [[1750, .05], [430, .2], [610, .28]].forEach(([f, x]) => o.frequency.exponentialRampToValueAtTime(f, t + x * k)); // 삐- 하고 솟았다가 융 하고 휘어 내린다
-		const u = tone(830, .13 * k, .5 * k + .06, .17, 'triangle', null, .02 * k); [[430, .2], [610, .3], [560, .5]].forEach(([f, x]) => u.frequency.exponentialRampToValueAtTime(f, t + x * k)); // 휘어 내린 끝을 길게 끈다
-		hiss(2300, 0, .26 * k, .05, 'bandpass', 5, .01, 700); crackle(.26 * k, len - .26 * k, .42, .08);
-	}
-	Object.assign(bank, {
-		tear() { crackle(0, .97, .24, .42); hiss(1500, 0, 1, .07, 'bandpass', .8, .6); }, nip() { crackle(0, .17, .25, .4); },
-		snap() { buzz(150, 62, 0, .15, .38, 2400, 110, 0, 'square', .002); [0, .035, .07, .1].forEach(t => hiss(rnd(2000, 2900), t, .03, .55, 'bandpass', 1.3, .002)); thud(.13, 95, .35, .07); },
-		tune() { lock(1.05); }, blip() { lock(.4); }
-	});
 	function hush() { if (!ac) return; const lim = ac.createDynamicsCompressor(); out.disconnect(); wet = null; out = ac.createGain(); out.gain.value = .5; out.connect(lim); lim.connect(ac.destination); } // 건너뛸 때: 예약된 소리까지 끊는다
-	return { start, hush, rig() { return ac ? { ac, out } : null; }, play(n, ...a) { if (!bank[n]) throw new Error('없는 소리: ' + n); if (ac) bank[n](...a); } };
+	return { start, hush, recordedStatic, preloadStatic, rig() { return ac ? { ac, out } : null; }, play(n, ...a) { if (!bank[n]) throw new Error('없는 소리: ' + n); if (ac) bank[n](...a); } };
 })();
 /* twine-user-script #17: "3-z-bgm-data.js" */
 /* assets/audio/bgm/build_bgm.py 가 만든다. 손으로 고치지 않는다. ogg/opus, 앞뒤 0.5초 원형 덧붙임 + 40초 반복 */
@@ -4803,7 +4861,7 @@ try { (new URLSearchParams(location.search).get('gp') || '').split(',').forEach(
 	}
 	/* 죽은 CCTV 에 루가 제 배터리 1%를 넣고 시점을 바꾼다(튜토리얼 1회). 글로 설명하지 않고 루의 명령과 장치의 답만 보인다. 입력은 그대로 받는다 */
 	const say = text => log(text, '', false, '', true);
-	function feed(name) { say('예비전력 전송 ... -1%'); LU.battery.add(-1); snd.play('flicker'); return W.powerCam(name); }
+	function feed(name) { say('예비전력 전송 ... -1%'); LU.battery.add(-1); snd.play('camFlicker'); return W.powerCam(name); }
 	async function hack() {
 		if (hacked || State.passage != '튜토리얼') return; hacked = 1; const me = run, cam = 'CCTV_01', ok = () => me == run && State.passage == '튜토리얼';
 		W.roam(false); W.home(); W.view('fp'); W.lookAt(cam, 4, true); await sleep(1); if (!ok()) return;
@@ -4940,10 +4998,10 @@ try { (new URLSearchParams(location.search).get('gp') || '').split(',').forEach(
 	const cutOff = () => ['fail', 'over'].includes(LU.spider.state) || LU.reboot.busy() || document.body.classList.contains('lu-ending');
 	async function crack(cam, open) {
 		const h = hk = { cam }, t0 = performance.now(), age = () => performance.now() - t0; LU.cam.hack = { at: t0, ms: HACK };
-		const ln = log('감시 회선 접속 ... 인증 거부', '', false, '', true); snd.play('flicker'); let second = false;
+		const ln = log('감시 회선 접속 ... 인증 거부', '', false, '', true); snd.play('camFlicker'); let second = false;
 		while (age() < HACK) {
 			await sleep(Math.min(.1, Math.max(.01, (HACK - age()) / 1000))); if (hk != h) return; if (cutOff()) return endHack();
-			if (!second && age() > HACK * .45) { second = true; log('인증 우회 ... 접속 기록 삭제', '', false, '', true).fb = ln.fb; snd.play('flicker'); }
+			if (!second && age() > HACK * .45) { second = true; log('인증 우회 ... 접속 기록 삭제', '', false, '', true).fb = ln.fb; snd.play('camFlicker'); }
 		}
 		endHack(); cracked.add(cam); try { sessionStorage.setItem(HKEY, JSON.stringify([...cracked])); } catch (e) { }
 		open();
@@ -6035,6 +6093,7 @@ LU.chapterTwoData = () => 'AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjMW1wNDEAAUwvbW9vd
 			if (!jolt && now - joltT >= (joltAsk ? JOLT.gap : rest) && (joltAsk || far >= JOLT.far)) { // 지직 시작: 다가온 모습을 미리 그려 둔다
 				const at = Math.min(steps, shownSteps + Math.max(JOLT.min, Math.min(JOLT.max, far * .2))); joltAsk = false; joltT = now; rest = (far > 1 ? 1000 : 1500) + Math.random() * (far > 1 ? 600 : 1300); if (!lu) show();
 				guard(() => { jolt = { B: renderLu(LW(), LH(), at), at, k: eyeK, seed: Math.random() * 1e6 | 0, calm }; });
+				if (jolt && jolt.at > shownSteps && !calm) IS()?.approach();
 			}
 			if (jolt) { const t = now - joltT; dirty = true;
 				if (t < ms) { jolt.t = t / ms; jolt.n = t / JOLT.beat | 0; show(jolt); } else { lu = jolt.B; have = shownSteps = jolt.at; haveK = jolt.k; jolt = null; show(); } }
@@ -6132,23 +6191,18 @@ LU.chapterTwoData = () => 'AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjMW1wNDEAAUwvbW9vd
 
 	/* ---- 소리(전부 이 파일 안, 최대 0.4) ---- */
 	function sound() {
-		let ac, m, nb;
-		try {
-			ac = new (window.AudioContext || window.webkitAudioContext)(); if (ac.state == 'suspended') ac.resume().catch(() => { });
-			m = ac.createGain(); m.gain.value = .35; const lim = ac.createDynamicsCompressor(); m.connect(lim); lim.connect(ac.destination);
-			nb = ac.createBuffer(1, ac.sampleRate, ac.sampleRate); const d = nb.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
-		} catch (e) { return { hiss() { }, thud() { }, hum() { }, tick() { }, end() { }, mute() { } }; }
-		const live = []; const keep = (s, ...n) => { live.push(s, ...n); s.onended = () => n.concat(s).forEach(x => { try { x.disconnect(); } catch (e) { } }); };
-		const noise = (at, dur, f, vol, type) => { const s = ac.createBufferSource(), b = ac.createBiquadFilter(), g = ac.createGain(), t = ac.currentTime + at; s.buffer = nb; s.loop = true; b.type = type || 'lowpass'; b.frequency.value = f;
-			g.gain.setValueAtTime(0, t); for (let x = 0; x < dur; x += rnd(.03, .09)) g.gain.setValueAtTime(rnd(.15, 1) * vol, t + x); g.gain.setValueAtTime(0, t + dur); s.connect(b); b.connect(g); g.connect(m); s.start(t, Math.random()); s.stop(t + dur); keep(s, b, g); };
+		const rig = LU.sound.rig();
+		if (!rig) return { tear() {}, thud() {}, tick() {}, end() {}, mute() {} };
+		const bus = rig.ac.createGain();
+		bus.connect(rig.out);
+		const play = (duration, volume) => LU.sound.recordedStatic(duration, volume, { shape: 'single', output: bus });
+		const mute = () => bus.disconnect();
 		return {
-			hiss(dur) { noise(0, dur, 2600, .3); noise(0, dur, 300, .3); },
-			thud() { const o = ac.createOscillator(), g = ac.createGain(), t = ac.currentTime; o.frequency.setValueAtTime(80, t); o.frequency.exponentialRampToValueAtTime(30, t + .6); g.gain.setValueAtTime(.4, t); g.gain.exponentialRampToValueAtTime(.001, t + .7); o.connect(g); g.connect(m); o.start(t); o.stop(t + .75); keep(o, g); },
-			hum(at, dur) { const o = ac.createOscillator(), b = ac.createBiquadFilter(), g = ac.createGain(), t = ac.currentTime + at; o.type = 'sawtooth'; o.frequency.setValueAtTime(48, t); o.frequency.linearRampToValueAtTime(62, t + dur); b.type = 'lowpass'; b.frequency.value = 180;
-				g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(.12, t + dur * .6); g.gain.linearRampToValueAtTime(0, t + dur); o.connect(b); b.connect(g); g.connect(m); o.start(t); o.stop(t + dur); keep(o, b, g); },
-			tick() { noise(0, .03, 700, .12, 'bandpass'); },
-			mute() { try { m.disconnect(); } catch (e) { } },
-			end() { setTimeout(() => { live.forEach(n => { try { n.disconnect(); } catch (e) { } }); try { m.disconnect(); ac.close(); } catch (e) { } }, 500); }
+			tear(progress) { play(.064, .18 + .27 * progress); },
+			thud() { play(.07, .48); },
+			tick() { play(.045, .21); },
+			mute,
+			end() { setTimeout(mute, 150); }
 		};
 	}
 
@@ -6205,7 +6259,7 @@ LU.chapterTwoData = () => 'AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjMW1wNDEAAUwvbW9vd
 				g.globalAlpha = 1; g.fillStyle = '#000'; g.fillRect(0, 0, W, H);
 				if (t < T1) {
 					if (reduce) { g.globalAlpha = 1 - t / T1; g.filter = 'grayscale(1)'; g.drawImage(snap, 0, 0); g.filter = 'none'; g.globalAlpha = 1; }
-					else { const k = Math.floor(t / 70); if (k != lastTear) { lastTear = k; } tearFrame(clamp(t / T1, 0, 1)); }
+					else { const k = Math.floor(t / 70); if (k != lastTear) { lastTear = k; if (k % 3 == 0) snd.tear(t / T1); } tearFrame(clamp(t / T1, 0, 1)); }
 				} else if (t < T2) {
 					if (!reduce) { const p = (t - T1) / (T2 - T1), hh = Math.max(2, H * Math.pow(1 - p, 3)), y = (H - hh) / 2; g.globalAlpha = 1 - p * .6; g.filter = 'grayscale(1) brightness(1.6)'; g.drawImage(snap, 0, 0, W, H, 0, y, W, hh); g.filter = 'none'; g.globalAlpha = 1;
 						g.fillStyle = '#000'; for (let yy = (y | 0); yy < y + hh; yy += 3) g.fillRect(0, yy, W, 1); if (p > .75) { g.fillStyle = '#777'; g.fillRect(W * .5 - W * .25 * (1 - p) * 4, H / 2, W * .5 * (1 - p) * 4 * 1, 1); } }
@@ -6213,7 +6267,7 @@ LU.chapterTwoData = () => 'AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjMW1wNDEAAUwvbW9vd
 				else { const p = (t - T3) / (T4 - T3), a = 1 - Math.floor(p * 5) / 5; dawn(); ov.style.opacity = clamp(a, 0, 1); } // 글은 먼저 꺼지고 검은 막만 걷힌다: 켜진 화면 위에 글씨가 남지 않는다
 				if (t >= T4) return finish(); requestAnimationFrame(frame);
 			}
-			let soundStep = 0;
+			let soundStep = 0, flashed = 0;
 			function boot(bt) {
 				const y0 = 56, rows = Math.max(4, Math.floor((H - y0 - 8) / 18)); let lines = [], x0 = 24;
 				const stalled = bt >= stallAt && bt < retryAt;
@@ -6231,6 +6285,7 @@ LU.chapterTwoData = () => 'AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjMW1wNDEAAUwvbW9vd
 				if (!stalled || true) { const dots = '.'.repeat(Math.floor(bt / 120) % 20); const dy = y0 + shown.length * 18; if (shown.length < rows) font(dots, x0, dy, DIM); }
 				const cy = y0 + Math.min(shown.length, rows - 1) * 18 + (shown.length < rows ? 0 : 0);
 				if (Math.floor(bt / 500) % 2 == 0) { g.fillStyle = TXT; g.fillRect(x0 - 2, cy - 12, 8, 16); }
+				if (flashed < flashes.length && bt >= flashes[flashed][0]) { flashed++; snd.tear(.7); } // 그림이 튀는 순간
 				if (!reduce) { flashes.forEach(f => { if (bt >= f[0] && bt < f[0] + 130) { const im = imgs[f[1]] || imgs[0]; if (!im) return;
 					g.save(); g.filter = 'grayscale(1) brightness(1.15) contrast(1.25)'; const k = Math.max(W / im.width, H / im.height); g.globalAlpha = .88; g.drawImage(im, (W - im.width * k) / 2 + rnd(-6, 6), (H - im.height * k) / 2, im.width * k, im.height * k); g.restore(); g.globalAlpha = 1;
 					for (let i = 0; i < 60; i++) { const v = Math.random() * 110 | 0; g.fillStyle = `rgb(${v},${v},${v})`; g.fillRect(rnd(0, W) | 0, rnd(0, H) | 0, 30, 2); } } }); }
@@ -6241,7 +6296,7 @@ LU.chapterTwoData = () => 'AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjMW1wNDEAAUwvbW9vd
 				const p = document.getElementById('prompt'); if (p) p.focus(); done();
 			}
 			/* 소리 시간표 */
-			if (!reduce) { snd.hiss(T1 / 1000); thudT = setTimeout(snd.thud, T1); snd.hum((T2) / 1000, (T3 - T2) / 1000); }
+			if (!reduce) thudT = setTimeout(snd.thud, T1);
 			requestAnimationFrame(frame);
 		});
 		return cur;
@@ -7083,7 +7138,7 @@ LU.chapterTwoData = () => 'AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjMW1wNDEAAUwvbW9vd
 	let way = 2; // 지금 쓰는 WAYS 번호. 첫 장면은 들어옴만 쓴다
 	function tuneIn(t) { if (t >= LONG.pre) once('tune', () => sfx('tune')); if (!fired.seen && !signal(t - LONG.pre + LONG.out + LONG.dark, LONG, WAYS[way], cut === CUTS[0])) fired.seen = 1; }
 	const OUT = LONG.out + LONG.dark - LONG.pre; // 신호를 잃은 순간부터 다음 장면으로 바꿀 때까지(검은 동안 바꾼다)
-	function tuneOut(t, a) { const u = t - a; once('off', () => { way = CUTS.indexOf(cut); bat(0); sfx('battery'); sfx('tear'); }); if (u >= LONG.out * SNAP) once('snap', () => sfx('snap')); signal(u, LONG, WAYS[way]); }
+	function tuneOut(t, a) { const u = t - a; once('off', () => { way = CUTS.indexOf(cut); bat(0); sfx('tear'); }); if (u >= LONG.out * SNAP) once('snap', () => sfx('snap')); signal(u, LONG, WAYS[way]); }
 
 	/* ── 게임 중의 로봇 눈(/시점 로봇_NN): 루가 지금 배터리를 빼고 있는 그 로봇(=내 몸)만 연결된다. 오프닝과 같은 카메라·꺼짐을 쓰고, 루의 자리(eye)와 보던 방향(view)은 건드리지 않는다 ── */
 	let B = null; // { job, end: 뽑힌 뒤 흐른 시간 }
@@ -7112,7 +7167,7 @@ LU.chapterTwoData = () => 'AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjMW1wNDEAAUwvbW9vd
 		if (!B) return; dt = Math.min(dt, .1); const G = QUICK, w = WAYS[B.way];
 		if (B.end < 0) {
 			if (B.job && (W.job !== B.job || B.job.end)) return bot.close(); track(); if (B.on < G.pre + G.in) signal(G.out + G.dark - G.pre + (B.on += dt), G, w, true); else queueMicrotask(grab);
-			if (B.job && B.job.t >= PULL - .03) { B.end = 0; battery(0); sfx('battery'); sfx('nip'); } return;
+			if (B.job && B.job.t >= PULL - .03) { B.end = 0; battery(0); sfx('nip'); } return;
 		}
 		const t = B.end += dt; if (B.still && !LU.cam.on() || W.mode != 'fp') return drop(); // 뽑혔다: 연결이 끊기고 루의 눈으로 돌아온다
 		if (C) { if (t < G.out + G.dark - G.pre) track(); else { K.cine = C = null; battery(null); } } if (t >= G.out * .6 && !B.a) { B.a = 1; sfx('snap'); } if (t >= G.out + G.dark && !B.b) { B.b = 1; sfx('blip'); } if (!signal(t, G, w, false, B.still)) B = null;
@@ -7144,7 +7199,7 @@ LU.chapterTwoData = () => 'AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjMW1wNDEAAUwvbW9vd
 			K.clip(kf(t, [[1, 6.4], [2, 6.7], [4.1, 6.64], [6.14, 6.7], [6.54, 6.75], [7.14, PULL]])); C.face = kf(t, [[0, .2], [2, .2], [4, 1]]); C.fov = kf(t, [[1, 75], [4, 68], [7.14, 66]]); aim([-3.8, 1.15, -.67], [-3.53, .65, -.2], -.03 + Math.sin(t * 1.2) * .008); eye(t, 7.14);
 		} },
 		{ name: 'lu', sec: 10.5, start() { slump(); K.cine = C = null; U.key.value.set(-.5, .8, .4); mirror.fill = 2.2; K.grab(P.three, 6.9); bat(8); look(0); }, step(t) {
-			K.clip(kf(t, [[1, 6.82], [2.6, 6.95], [3.6, 6.88], [9.1, 6.98], [9.9, 7.7]])); look(kf(t, [[1, .2], [2.6, .25], [4.2, 1], [8.4, 1], [9.9, .7]])); tuneIn(t); if (t > 9.7) once('got', () => { bat(9); sfx('battery'); });
+			K.clip(kf(t, [[1, 6.82], [2.6, 6.95], [3.6, 6.88], [9.1, 6.98], [9.9, 7.7]])); look(kf(t, [[1, .2], [2.6, .25], [4.2, 1], [8.4, 1], [9.9, .7]])); tuneIn(t); if (t > 9.7) once('got', () => { bat(9); sfx('nip'); });
 		} } ];
 	function look(k) { // k 0 = 배터리, 1 = 거울 전체(테두리와 깨진 윤곽, 그 안의 제 얼굴)
 		const e = K.camAt, g = P.three.o.cell.grip, to = d => [Math.atan2(-d.x, -d.z), Math.atan2(d.y, Math.hypot(d.x, d.z))], a = to(g.clone().sub(e)), b = to(mirror.G.position.clone().sub(e)); K.view.y = wrap(a[0] + wrap(b[0] - a[0]) * k); K.view.p = a[1] + .12 * (1 - k) + (b[1] - a[1]) * k; K.view.init = true; K.fov = 64 + 8 * k;
